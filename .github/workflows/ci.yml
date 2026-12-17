@@ -1,205 +1,168 @@
 name: CI
-
 on:
-  pull_request:
-  push:
-    branches:
-      - main
-    tags:
-      - v*
-    paths-ignore:
-      - "README.md"
+  push: null
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: "-Dwarnings"
-
+  RUSTFLAGS: -Dwarnings
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089 # master
+    - name: Checkout
+      uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089
+    - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+    - run: rustup component add clippy
+    - name: Check formatting
+      run: cargo fmt --all -- --check
+    - name: Cargo clippy
+      run: 'cargo clippy -- -D clippy::all -D warnings -A clippy::manual_range_contains
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        cargo clippy --tests --benches -- -D clippy::all -D warnings -A clippy::manual_range_contains
 
-      - run: rustup component add clippy
+        '
+    - name: Check dependencies
+      run: '! cargo tree -p evm_rpc_types --invert ic-cdk --locked
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Cargo clippy
-        # We run clippy twice (once without tests), so that it accurately reports dead code in the non-test configuration.
-        # `manual_range_contains` is disabled because a >= x && a < y reads more clearly than (x..y).contains(a) and
-        # there are additional caveats for floating point numbers (https://github.com/rust-lang/rust-clippy/issues/6455)
-        run: |
-          cargo clippy -- -D clippy::all -D warnings -A clippy::manual_range_contains
-          cargo clippy --tests --benches -- -D clippy::all -D warnings -A clippy::manual_range_contains
-
-      - name: Check dependencies
-        # evm_rpc_types is used in the [monorepo](https://github.com/dfinity/ic)
-        # and some crates there already have a dependency on the ic-cdk. To avoid any conflicting versions of the ic-cdk,
-        # we ensure that there is no transitive dependency on ic-cdk in evm_rpc_types
-        run: |
-          ! cargo tree -p evm_rpc_types --invert ic-cdk --locked
-
+        '
   cargo-doc:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089 # master
+    - name: Checkout
+      uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089
+    - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+    - run: rustup component add clippy
+    - name: Cargo doc
+      run: 'cargo doc --workspace --no-deps --all-features
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-
-      - run: rustup component add clippy
-
-      - name: Cargo doc
-        run: |
-          cargo doc --workspace --no-deps --all-features
-        env:
-          RUSTDOCFLAGS: "--deny warnings"
-
+        '
+      env:
+        RUSTDOCFLAGS: --deny warnings
   reproducible-build:
     runs-on: ubuntu-22.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089 # master
+    - name: Checkout
+      uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089
+    - name: Docker build
+      run: './scripts/docker-build
 
-      - name: Docker build
-        run: |
-          ./scripts/docker-build
+        '
+    - name: Archive Artifact
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: evm_rpc.wasm.gz
+        path: evm_rpc.wasm.gz
+        if-no-files-found: error
+    - name: Add summary
+      run: 'hash=`sha256sum evm_rpc.wasm.gz`
 
-      - name: Archive Artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: evm_rpc.wasm.gz
-          path: evm_rpc.wasm.gz
-          if-no-files-found: error
+        echo "SHA-256 :hash: ${hash}" >> $GITHUB_STEP_SUMMARY
 
-      - name: Add summary
-        run: |
-          hash=`sha256sum evm_rpc.wasm.gz`
-          echo "SHA-256 :hash: ${hash}" >> $GITHUB_STEP_SUMMARY
-
+        '
   check-canister-wasm-endpoints:
-    needs: [ reproducible-build ]
+    needs:
+    - reproducible-build
     runs-on: ubuntu-22.04
     steps:
-      - name: 'Checkout'
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+    - name: Checkout
+      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+    - name: Download artifacts
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: evm_rpc.wasm.gz
+    - name: Setup mise
+      uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      with:
+        cache: false
+    - name: Install pnpm packages
+      run: 'pnpm install --frozen-lockfile
 
-      - name: 'Download artifacts'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: evm_rpc.wasm.gz
+        echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
 
-      - name: Setup mise
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
-        with:
-          # Disable cache to avoid issues with wasm32 target
-          # See https://github.com/jdx/mise-action/issues/215
-          cache: false
+        '
+    - name: Check canister endpoints
+      run: 'ic-wasm "$GITHUB_WORKSPACE/evm_rpc.wasm.gz" check-endpoints --hidden ./candid/hidden_endpoints.conf
 
-      - name: 'Install pnpm packages'
-        run: |
-          pnpm install --frozen-lockfile
-          echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
-
-      - name: 'Check canister endpoints'
-        run: |
-          ic-wasm "$GITHUB_WORKSPACE/evm_rpc.wasm.gz" check-endpoints --hidden ./candid/hidden_endpoints.conf
-
+        '
   cargo-test:
-    needs: [ reproducible-build ]
+    needs:
+    - reproducible-build
     runs-on: ubuntu-22.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089 # master
+    - name: Checkout
+      uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089
+    - name: Download Artifacts
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: evm_rpc.wasm.gz
+    - name: Set EVM_RPC_WASM_PATH for load_wasm
+      run: 'echo "EVM_RPC_WASM_PATH=$GITHUB_WORKSPACE/evm_rpc.wasm.gz" >> "$GITHUB_ENV"
 
-      - name: Download Artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: evm_rpc.wasm.gz
-      
-      - name: Set EVM_RPC_WASM_PATH for load_wasm
-        run: |
-          echo "EVM_RPC_WASM_PATH=$GITHUB_WORKSPACE/evm_rpc.wasm.gz" >> "$GITHUB_ENV"
+        '
+    - name: Download wallet canister
+      run: 'wget https://github.com/dfinity/sdk/raw/0a82e042adec6f24ba53665312713923bf276a34/src/distributed/wallet.wasm.gz
 
-      - name: Download wallet canister
-        run: |
-          wget https://github.com/dfinity/sdk/raw/0a82e042adec6f24ba53665312713923bf276a34/src/distributed/wallet.wasm.gz
+        '
+    - name: Set WALLET_WASM_PATH for load_wasm
+      run: 'echo "WALLET_WASM_PATH=$GITHUB_WORKSPACE/wallet.wasm.gz" >> "$GITHUB_ENV"
 
-      - name: Set WALLET_WASM_PATH for load_wasm
-        run: |
-          echo "WALLET_WASM_PATH=$GITHUB_WORKSPACE/wallet.wasm.gz" >> "$GITHUB_ENV"
- 
-      - name: Install PocketIC server
-        uses: dfinity/pocketic@20c33db1aa87cc6ece50857ac632c37acf5e0322 # main
-        with:
-          pocket-ic-server-version: "13.0.0"
-
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-
-      - name: Cargo test
-        run: cargo test --workspace --all-features -- --test-threads=2 --nocapture
-
+        '
+    - name: Install PocketIC server
+      uses: dfinity/pocketic@20c33db1aa87cc6ece50857ac632c37acf5e0322
+      with:
+        pocket-ic-server-version: 13.0.0
+    - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+    - name: Cargo test
+      run: cargo test --workspace --all-features -- --test-threads=2 --nocapture
   e2e:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089 # master
+    - name: Checkout
+      uses: actions/checkout@61b9e3751b92087fd0b06925ba6dd6314e06f089
+    - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+    - name: Setup mise
+      uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      with:
+        cache: false
+    - name: Install pnpm packages
+      run: 'pnpm install --frozen-lockfile
 
-      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
 
-      - name: Setup mise
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
-        with:
-          # Disable cache to avoid issues with wasm32 target
-          # See https://github.com/jdx/mise-action/issues/215
-          cache: false
+        '
+    - name: Install didc
+      env:
+        DIDC_VERSION: '2025-12-18'
+        DIDC_SHA256: 32693c76d9c6fe0f273f2c1ebf7e48ba3c383e925e5afd17dd264a06aed9fbcc
+      run: 'curl --proto ''=https'' --tlsv1.2 -fsSL "https://github.com/dfinity/candid/releases/download/${DIDC_VERSION}/didc-linux64"
+        -o /tmp/didc
 
-      - name: Install pnpm packages
-        run: |
-          pnpm install --frozen-lockfile
-          echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
+        echo "${DIDC_SHA256}  /tmp/didc" | sha256sum -c -
 
-      - name: Install didc
-        env:
-          DIDC_VERSION: "2025-12-18"
-          DIDC_SHA256: "32693c76d9c6fe0f273f2c1ebf7e48ba3c383e925e5afd17dd264a06aed9fbcc"
-        run: |
-          curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/dfinity/candid/releases/download/${DIDC_VERSION}/didc-linux64" -o /tmp/didc
-          echo "${DIDC_SHA256}  /tmp/didc" | sha256sum -c -
-          sudo install -m 0755 /tmp/didc /usr/local/bin/didc
+        sudo install -m 0755 /tmp/didc /usr/local/bin/didc
 
-      - name: Start local network
-        run: icp network start -d
-
-      - name: Run E2E tests
-        run: scripts/e2e
-
-      - name: Run examples
-        run: scripts/examples evm_rpc 'Number = 20000000'
-
-      - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1.9.1
-
-      - name: Run anvil
-        run: anvil &
-
-      - name: Run local examples with Foundry
-        run: scripts/examples evm_rpc_local 'Number = 0'
-
-  # Single aggregator status check. Configure GitHub branch protection
-  # to require `checks-pass` so that any failing, cancelled, or skipped
-  # upstream job blocks the merge, without having to enumerate every
-  # individual job in the ruleset.
+        '
+    - name: Start local network
+      run: icp network start -d
+    - name: Run E2E tests
+      run: scripts/e2e
+    - name: Run examples
+      run: scripts/examples evm_rpc 'Number = 20000000'
+    - name: Install Foundry
+      uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09
+    - name: Run anvil
+      run: anvil &
+    - name: Run local examples with Foundry
+      run: scripts/examples evm_rpc_local 'Number = 0'
   checks-pass:
-    # Always run this job!
     if: always()
-    needs: [lint, cargo-doc, reproducible-build, check-canister-wasm-endpoints, cargo-test, e2e]
+    needs:
+    - lint
+    - cargo-doc
+    - reproducible-build
+    - check-canister-wasm-endpoints
+    - cargo-test
+    - e2e
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" == "true" ]]; then
-            exit 1
-          fi
+    - run: "if [[ \"${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||\
+        \ contains(needs.*.result, 'skipped') }}\" == \"true\" ]]; then\n  exit 1\nfi\n"
